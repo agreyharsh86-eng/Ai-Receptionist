@@ -31,7 +31,7 @@ def has_valid_api_key() -> bool:
 
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8000"))
-CUSTOM_DOMAIN = os.getenv("CUSTOM_DOMAIN", "jackaireceptionist.in").strip().lower()
+CUSTOM_DOMAIN = os.getenv("CUSTOM_DOMAIN", "").strip().lower()
 
 def get_allowed_origins() -> list[str]:
     """Build CORS allowed origins list for local development and production."""

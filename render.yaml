@@ -11,12 +11,6 @@ services:
         value: 3.11.9
       - key: APP_ENV
         value: production
-      - key: CUSTOM_DOMAIN
-        value: jackaireceptionist.in
-      - key: PUBLIC_BASE_URL
-        value: https://jackaireceptionist.in
-      - key: ALLOWED_ORIGINS
-        value: https://jackaireceptionist.in,https://www.jackaireceptionist.in
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_LIVE_MODEL

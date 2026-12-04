@@ -243,17 +243,28 @@ class TestSecurityAndIsolation(unittest.TestCase):
                 ws.receive_text()
 
     def test_09_custom_domain_cors_and_trusted_hosts(self):
-        origins = config.get_allowed_origins()
-        self.assertIn("https://jackaireceptionist.in", origins)
-        self.assertIn("https://www.jackaireceptionist.in", origins)
-
         from unittest.mock import patch
         import os
-        with patch.dict(os.environ, {"APP_ENV": "production"}):
+
+        # 1. Default free Render subdomain via RENDER_EXTERNAL_URL
+        with patch.dict(os.environ, {
+            "APP_ENV": "production",
+            "RENDER_EXTERNAL_URL": "https://ai-receptionist.onrender.com",
+        }):
+            origins = config.get_allowed_origins()
             hosts = config.get_allowed_hosts()
-            self.assertIn("jackaireceptionist.in", hosts)
-            self.assertIn("www.jackaireceptionist.in", hosts)
+            self.assertIn("https://ai-receptionist.onrender.com", origins)
             self.assertIn("*.onrender.com", hosts)
+
+        # 2. Optional CUSTOM_DOMAIN support
+        with patch.object(config, "CUSTOM_DOMAIN", "jackaireceptionist.in"):
+            with patch.dict(os.environ, {"APP_ENV": "production"}):
+                origins = config.get_allowed_origins()
+                hosts = config.get_allowed_hosts()
+                self.assertIn("https://jackaireceptionist.in", origins)
+                self.assertIn("https://www.jackaireceptionist.in", origins)
+                self.assertIn("jackaireceptionist.in", hosts)
+                self.assertIn("www.jackaireceptionist.in", hosts)
 
 
 if __name__ == "__main__":
