@@ -4,6 +4,7 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import FileResponse
@@ -41,7 +42,11 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS
+# Trusted Hosts & CORS
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=config.get_allowed_hosts(),
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.get_allowed_origins(),

@@ -242,6 +242,19 @@ class TestSecurityAndIsolation(unittest.TestCase):
             with self.client.websocket_connect("/ws/live") as ws:
                 ws.receive_text()
 
+    def test_09_custom_domain_cors_and_trusted_hosts(self):
+        origins = config.get_allowed_origins()
+        self.assertIn("https://jackaireceptionist.in", origins)
+        self.assertIn("https://www.jackaireceptionist.in", origins)
+
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ, {"APP_ENV": "production"}):
+            hosts = config.get_allowed_hosts()
+            self.assertIn("jackaireceptionist.in", hosts)
+            self.assertIn("www.jackaireceptionist.in", hosts)
+            self.assertIn("*.onrender.com", hosts)
+
 
 if __name__ == "__main__":
     unittest.main()

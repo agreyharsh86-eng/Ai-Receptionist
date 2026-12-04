@@ -4,17 +4,25 @@ services:
     env: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: APP_ENV
         value: production
+      - key: CUSTOM_DOMAIN
+        value: jackaireceptionist.in
+      - key: PUBLIC_BASE_URL
+        value: https://jackaireceptionist.in
+      - key: ALLOWED_ORIGINS
+        value: https://jackaireceptionist.in,https://www.jackaireceptionist.in
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_LIVE_MODEL
         value: gemini-3.1-flash-live-preview
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-3.8-flash
       - key: DEFAULT_VOICE
         value: Aoede
       - key: MONGODB_URI
@@ -23,9 +31,9 @@ services:
         value: jack_receptionist
       - key: JWT_SECRET
         sync: false
+      - key: ADMIN_EMAILS
+        sync: false
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM
         value: JACK <onboarding@resend.dev>
-      - key: ALLOWED_ORIGINS
-        sync: false

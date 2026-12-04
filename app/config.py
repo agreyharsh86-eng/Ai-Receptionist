@@ -31,18 +31,24 @@ def has_valid_api_key() -> bool:
 
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8000"))
+CUSTOM_DOMAIN = os.getenv("CUSTOM_DOMAIN", "jackaireceptionist.in").strip().lower()
 
 def get_allowed_origins() -> list[str]:
     """Build CORS allowed origins list for local development and production."""
     origins: list[str] = []
     raw_origins = os.getenv("ALLOWED_ORIGINS", "")
     for item in raw_origins.split(","):
-        cleaned = item.strip().rstrip("/")
+        cleaned = item.strip().rstrip("/").lower()
         if cleaned and cleaned not in origins:
             origins.append(cleaned)
 
+    if CUSTOM_DOMAIN:
+        for domain_origin in (f"https://{CUSTOM_DOMAIN}", f"https://www.{CUSTOM_DOMAIN}"):
+            if domain_origin not in origins:
+                origins.append(domain_origin)
+
     for env_url in (os.getenv("RENDER_EXTERNAL_URL", ""), os.getenv("PUBLIC_BASE_URL", "")):
-        cleaned = env_url.strip().rstrip("/")
+        cleaned = env_url.strip().rstrip("/").lower()
         if (
             cleaned
             and cleaned.startswith(("http://", "https://"))
@@ -62,6 +68,32 @@ def get_allowed_origins() -> list[str]:
                 origins.append(dev_origin)
 
     return origins
+
+
+def get_allowed_hosts() -> list[str]:
+    """Build TrustedHostMiddleware host list."""
+    if os.getenv("APP_ENV", "development").strip().lower() != "production":
+        return ["*"]
+
+    hosts: list[str] = []
+    raw_hosts = os.getenv("ALLOWED_HOSTS", "")
+    for h in raw_hosts.split(","):
+        cleaned = h.strip().lower()
+        if cleaned and cleaned not in hosts:
+            hosts.append(cleaned)
+
+    if CUSTOM_DOMAIN:
+        for d in (CUSTOM_DOMAIN, f"www.{CUSTOM_DOMAIN}"):
+            if d not in hosts:
+                hosts.append(d)
+
+    render_host = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip().lower()
+    if render_host and render_host not in hosts:
+        hosts.append(render_host)
+    if "*.onrender.com" not in hosts:
+        hosts.append("*.onrender.com")
+
+    return hosts
 
 # Receptionist Persona Configuration
 RECEPTIONIST_NAME = "Jack"
