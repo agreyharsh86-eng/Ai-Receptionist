@@ -36,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
         currentApptFilter: 'all',
         currentCallFilter: 'all',
         selectedBookingDoctor: null,
+        pendingBookingAction: null,
         authToken: '',
         currentUser: null,
         authChannel: 'email',
@@ -237,13 +238,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const authStepRequest = document.getElementById('authStepRequest');
     const authStepVerify = document.getElementById('authStepVerify');
     const authStepProfile = document.getElementById('authStepProfile');
-    const authTabEmail = document.getElementById('authTabEmail');
-    const authTabPhone = document.getElementById('authTabPhone');
     const authNameInput = document.getElementById('authNameInput');
-    const authEmailGroup = document.getElementById('authEmailGroup');
     const authEmailInput = document.getElementById('authEmailInput');
-    const authPhoneGroup = document.getElementById('authPhoneGroup');
-    const authPhoneInput = document.getElementById('authPhoneInput');
     const sendOtpBtn = document.getElementById('sendOtpBtn');
     const authBackToRequestBtn = document.getElementById('authBackToRequestBtn');
     const authTargetDisplay = document.getElementById('authTargetDisplay');
@@ -729,7 +725,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
 
                 <div class="doctor-card-footer">
-                    <button class="btn-primary btn-sm" style="flex: 1; justify-content: center;" onclick="window.openDoctorBookingModal(${d.id})">
+                    <button class="btn-primary btn-sm" style="flex: 1; justify-content: center;" onclick="window.openDoctorBookingModal('${d.id}')">
                         📅 Book Consultation
                     </button>
                 </div>
@@ -1480,6 +1476,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // 13. Modal Actions: Bookings, Doctors, Details
     // =========================================================================
     window.openDoctorBookingModal = function (doctorId) {
+        if (!state.currentUser) {
+            state.pendingBookingAction = { doctorId: doctorId ?? null };
+            openAuthModal('Please sign in with your email to book an appointment.');
+            return;
+        }
         if (!state.allDoctors || state.allDoctors.length === 0) {
             loadDoctors().then(() => finishOpenBooking(doctorId));
         } else {
@@ -1490,7 +1491,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function finishOpenBooking(doctorId) {
         let doc = null;
         if (doctorId) {
-            doc = state.allDoctors.find(d => d.id === doctorId);
+            doc = state.allDoctors.find(d => String(d.id) === String(doctorId));
         }
         if (!doc && state.allDoctors.length > 0) {
             doc = state.allDoctors[0];
@@ -1743,36 +1744,25 @@ document.addEventListener('DOMContentLoaded', () => {
     function showAuthAlert(msg, type = 'error') {
         if (!authAlert) return;
         authAlert.style.display = 'block';
-        authAlert.style.background = (type === 'error') ? '#FEF2F2' : '#ECFDF5';
-        authAlert.style.color = (type === 'error') ? '#DC2626' : '#059669';
-        authAlert.style.border = `1px solid ${type === 'error' ? '#FECACA' : '#A7F3D0'}`;
+        if (type === 'error') {
+            authAlert.style.background = '#FEF2F2';
+            authAlert.style.color = '#DC2626';
+            authAlert.style.border = '1px solid #FECACA';
+        } else if (type === 'info') {
+            authAlert.style.background = '#EFF6FF';
+            authAlert.style.color = '#1D4ED8';
+            authAlert.style.border = '1px solid #BFDBFE';
+        } else {
+            authAlert.style.background = '#ECFDF5';
+            authAlert.style.color = '#059669';
+            authAlert.style.border = '1px solid #A7F3D0';
+        }
         authAlert.textContent = msg;
     }
 
     function hideAuthAlert() {
         if (authAlert) authAlert.style.display = 'none';
     }
-
-    function switchAuthTab(channel) {
-        state.authChannel = channel;
-        hideAuthAlert();
-        if (channel === 'email') {
-            if (authTabEmail) authTabEmail.classList.add('active');
-            if (authTabPhone) authTabPhone.classList.remove('active');
-            if (authEmailGroup) authEmailGroup.style.display = 'block';
-            if (authPhoneGroup) authPhoneGroup.style.display = 'none';
-            if (authEmailInput) authEmailInput.focus();
-        } else {
-            if (authTabPhone) authTabPhone.classList.add('active');
-            if (authTabEmail) authTabEmail.classList.remove('active');
-            if (authEmailGroup) authEmailGroup.style.display = 'none';
-            if (authPhoneGroup) authPhoneGroup.style.display = 'block';
-            if (authPhoneInput) authPhoneInput.focus();
-        }
-    }
-
-    if (authTabEmail) authTabEmail.addEventListener('click', () => switchAuthTab('email'));
-    if (authTabPhone) authTabPhone.addEventListener('click', () => switchAuthTab('phone'));
 
     function updateUserUI() {
         const isAdmin = state.currentUser && state.currentUser.role === 'admin';
@@ -1816,7 +1806,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function openAuthModal() {
+    function openAuthModal(infoMessage = '') {
         hideAuthAlert();
         if (state.currentUser) {
             if (authStepRequest) authStepRequest.style.display = 'none';
@@ -1824,8 +1814,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (authStepProfile) authStepProfile.style.display = 'block';
 
             if (profileLargeName) profileLargeName.textContent = state.currentUser.name || 'Healthcare User';
-            if (profileLargeIdentifier) profileLargeIdentifier.textContent = state.currentUser.email || state.currentUser.phone_number || '';
-            if (profileMetaAuthType) profileMetaAuthType.textContent = state.currentUser.email ? 'Email OTP' : 'Phone OTP';
+            if (profileLargeIdentifier) profileLargeIdentifier.textContent = state.currentUser.email || '';
+            if (profileMetaAuthType) profileMetaAuthType.textContent = 'Email OTP';
             if (profileMetaCreatedAt) {
                 const dt = state.currentUser.created_at ? new Date(state.currentUser.created_at) : new Date();
                 profileMetaCreatedAt.textContent = dt.toLocaleDateString();
@@ -1834,23 +1824,48 @@ document.addEventListener('DOMContentLoaded', () => {
             if (authStepRequest) authStepRequest.style.display = 'block';
             if (authStepVerify) authStepVerify.style.display = 'none';
             if (authStepProfile) authStepProfile.style.display = 'none';
+            if (infoMessage) {
+                showAuthAlert(infoMessage, 'info');
+            }
         }
         if (authModal) authModal.classList.add('show');
+        if (!state.currentUser && authEmailInput) {
+            setTimeout(() => authEmailInput.focus(), 60);
+        }
     }
 
-    function closeAuthModal() {
-        // Prevent closing if user is not authenticated (dashboard is locked)
-        if (!state.currentUser) return;
+    function closeAuthModal(clearPending = true) {
         if (state.otpTimerInterval) {
             clearInterval(state.otpTimerInterval);
             state.otpTimerInterval = null;
         }
+        if (clearPending) {
+            state.pendingBookingAction = null;
+        }
         if (authModal) authModal.classList.remove('show');
     }
 
-    if (topbarUserPill) topbarUserPill.addEventListener('click', openAuthModal);
-    if (sidebarAuthActionBtn) sidebarAuthActionBtn.addEventListener('click', openAuthModal);
-    if (closeAuthModalBtn) closeAuthModalBtn.addEventListener('click', closeAuthModal);
+    if (topbarUserPill) topbarUserPill.addEventListener('click', () => openAuthModal());
+    if (sidebarAuthActionBtn) sidebarAuthActionBtn.addEventListener('click', () => openAuthModal());
+    if (closeAuthModalBtn) {
+        closeAuthModalBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAuthModal(true);
+        });
+    }
+    if (authModal) {
+        authModal.addEventListener('click', (e) => {
+            if (e.target === authModal) {
+                closeAuthModal(true);
+            }
+        });
+    }
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && authModal && authModal.classList.contains('show')) {
+            closeAuthModal(true);
+        }
+    });
 
     function startOtpCountdown(totalSeconds = 30) {
         if (state.otpTimerInterval) {
@@ -1886,22 +1901,11 @@ document.addEventListener('DOMContentLoaded', () => {
     async function handleSendOtp(isResend = false) {
         hideAuthAlert();
 
-        let identifier = '';
-        if (state.authChannel === 'email') {
-            identifier = (authEmailInput ? authEmailInput.value : '').trim();
-            if (!identifier || !identifier.includes('@')) {
-                showAuthAlert('Please enter a valid email address', 'error');
-                if (authEmailInput) authEmailInput.focus();
-                return;
-            }
-        } else {
-            identifier = (authPhoneInput ? authPhoneInput.value : '').trim();
-            const digits = identifier.replace(/[^0-9]/g, '');
-            if (digits.length < 7) {
-                showAuthAlert('Please enter a valid phone number', 'error');
-                if (authPhoneInput) authPhoneInput.focus();
-                return;
-            }
+        const identifier = (authEmailInput ? authEmailInput.value : '').trim().toLowerCase();
+        if (!identifier || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)) {
+            showAuthAlert('Please enter a valid email address', 'error');
+            if (authEmailInput) authEmailInput.focus();
+            return;
         }
 
         try {
@@ -1916,7 +1920,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     identifier: identifier,
-                    channel: state.authChannel
+                    channel: 'email'
                 })
             });
 
@@ -1932,7 +1936,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (otpDigitBoxes[0]) setTimeout(() => otpDigitBoxes[0].focus(), 100);
 
             startOtpCountdown(data.expires_in || 30);
-            showToast(`Verification code sent via ${state.authChannel}`, 'success');
+            showToast('Verification code sent to your email', 'success');
         } catch (err) {
             showAuthAlert(err.message, 'error');
         } finally {
@@ -2028,11 +2032,20 @@ document.addEventListener('DOMContentLoaded', () => {
             state.authToken = '';
             state.currentUser = data.user;
 
+            const pendingBooking = state.pendingBookingAction;
+            state.pendingBookingAction = null;
+
             updateUserUI();
             setDashboardLocked(false);
             loadAuthenticatedDashboard();
             showToast(`Welcome ${state.currentUser.name || 'User'}! Authentication successful.`, 'success');
-            if (authModal) authModal.classList.remove('show');
+            closeAuthModal(false);
+
+            if (pendingBooking) {
+                setTimeout(() => {
+                    window.openDoctorBookingModal(pendingBooking.doctorId);
+                }, 150);
+            }
         } catch (err) {
             showAuthAlert(err.message, 'error');
             otpDigitBoxes.forEach(b => { b.value = ''; b.classList.remove('filled'); });
@@ -2054,17 +2067,22 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.removeItem('jack_auth_token');
         state.authToken = '';
         state.currentUser = null;
+        state.pendingBookingAction = null;
         state.allAppointments = [];
         state.allPatients = [];
         state.allCallLogs = [];
         state.allMessages = [];
 
         updateUserUI();
-        setDashboardLocked(true);
+        setDashboardLocked(false);
+        closeAuthModal(true);
+        loadGuestBrowsingData();
+        renderAppointments();
+        renderPatients();
+        renderCallHistory();
         showToast('Signed out successfully', 'info');
         if (authStepProfile) authStepProfile.style.display = 'none';
         if (authStepRequest) authStepRequest.style.display = 'block';
-        openAuthModal();
     }
 
     if (authSignOutBtn) authSignOutBtn.addEventListener('click', handleLogout);
@@ -2083,6 +2101,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function loadGuestBrowsingData() {
+        loadDashboardStats();
+        loadDoctors();
+    }
+
     function loadAuthenticatedDashboard() {
         loadDashboardStats();
         loadAppointments();
@@ -2094,25 +2117,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function checkAuthState() {
         localStorage.removeItem('jack_auth_token');
+        setDashboardLocked(false);
         try {
             const res = await apiFetch('/api/auth/me');
             if (res.ok) {
                 const data = await res.json();
                 state.currentUser = data.user;
                 updateUserUI();
-                setDashboardLocked(false);
                 loadAuthenticatedDashboard();
             } else {
                 state.currentUser = null;
                 updateUserUI();
-                setDashboardLocked(true);
-                openAuthModal();
+                loadGuestBrowsingData();
             }
         } catch (e) {
             state.currentUser = null;
             updateUserUI();
-            setDashboardLocked(true);
-            openAuthModal();
+            loadGuestBrowsingData();
         }
     }
 

@@ -38,14 +38,14 @@ PHONE_REGEX = re.compile(r"^\+?[0-9]{7,15}$")
 
 
 class SendOtpRequest(BaseModel):
-    identifier: str = Field(..., description="Email address or phone number")
-    channel: Optional[Literal["email", "phone"]] = None
+    identifier: str = Field(..., description="Email address")
+    channel: Optional[Literal["email"]] = "email"
 
     @validator("identifier")
     def clean_identifier(cls, v):
         v = v.strip().lower()
         if not v:
-            raise ValueError("Identifier cannot be empty")
+            raise ValueError("Email address cannot be empty")
         return v
 
 
@@ -69,34 +69,18 @@ class VerifyOtpRequest(BaseModel):
 @router.post("/send-otp")
 async def send_otp(request: SendOtpRequest):
     """
-    Generate and dispatch a cryptographically secure 6-digit OTP.
+    Generate and dispatch a cryptographically secure 6-digit Email OTP.
     Expires strictly after 30 seconds.
     """
     identifier = request.identifier
-    channel = request.channel
+    channel = "email"
 
-    # Auto-detect channel if omitted
-    if not channel:
-        if "@" in identifier:
-            channel = "email"
-        else:
-            channel = "phone"
-
-    # Validate identifier format
-    if channel == "email":
-        if not EMAIL_REGEX.match(identifier):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid email format. Please provide a valid email address (e.g. user@example.com)."
-            )
-    elif channel == "phone":
-        cleaned_phone = re.sub(r"[\s\-\(\)]", "", identifier)
-        if not PHONE_REGEX.match(cleaned_phone):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid phone number format. Please enter a valid 10-15 digit phone number."
-            )
-        identifier = cleaned_phone
+    # Validate email format (Email OTP only)
+    if not EMAIL_REGEX.match(identifier):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid email format. Please provide a valid email address (e.g. user@example.com)."
+        )
 
     # Generate 6-digit secure random OTP
     otp = generate_otp()

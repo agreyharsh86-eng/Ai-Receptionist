@@ -56,17 +56,14 @@ class TestAuthSystem(unittest.TestCase):
         self.assertEqual(data["expires_in"], 30)
         self.assertEqual(data["channel"], "email")
 
-    def test_03_send_otp_phone_api(self):
-        """API /api/auth/send-otp with phone number must succeed."""
+    def test_03_phone_otp_rejected_email_only(self):
+        """API /api/auth/send-otp must reject phone number requests (Email OTP only)."""
         payload = {
             "identifier": "+919876543210",
             "channel": "phone"
         }
         res = self.client.post("/api/auth/send-otp", json=payload)
-        self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertEqual(data["status"], "success")
-        self.assertEqual(data["channel"], "phone")
+        self.assertEqual(res.status_code, 422)
 
     def test_04_verify_otp_and_receive_jwt(self):
         """Valid OTP must return JWT access token and user record."""

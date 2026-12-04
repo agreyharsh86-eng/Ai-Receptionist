@@ -28,7 +28,7 @@ from app.database_mongo import (
     get_analytics_metrics as db_get_analytics_metrics,
 )
 import app.config as config
-from app.services.auth_service import get_current_user, require_admin
+from app.services.auth_service import get_current_user, get_optional_user, require_admin
 from app.tools.receptionist_tools import (
     search_doctors,
     check_availability,
@@ -88,9 +88,9 @@ class DoctorCreate(BaseModel):
 class AppointmentStatusUpdate(BaseModel):
     status: str
 
-# 1. Company Info Endpoints
+# 1. Company Info Endpoints (Public for guest browsing)
 @router.get("/company")
-async def get_company_details(current_user: dict = Depends(get_current_user)):
+async def get_company_details():
     info = await list_company_info()
     return {
         "name": config.COMPANY_NAME,
@@ -101,9 +101,9 @@ async def get_company_details(current_user: dict = Depends(get_current_user)):
         "knowledge_base": info
     }
 
-# 2. Staff Directory Endpoints
+# 2. Staff Directory Endpoints (Public for guest browsing)
 @router.get("/directory")
-async def get_staff_directory(q: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+async def get_staff_directory(q: Optional[str] = None):
     return await list_staff(q)
 
 # 3. Appointments Endpoints (User-Isolated + Admin)
@@ -198,18 +198,18 @@ async def list_call_logs(current_user: dict = Depends(get_current_user)):
     is_admin = current_user.get("role") == "admin"
     return await db_list_call_logs(limit=30, user_id=current_user["_id"], is_admin=is_admin)
 
-# 5.5 Doctors Directory (Read: Authenticated Users; Write: Admin Only)
+# 5.5 Doctors Directory (Read: Public for guest browsing; Write: Admin Only)
 @router.get("/doctors")
-async def list_doctors(specialization: Optional[str] = None, q: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+async def list_doctors(specialization: Optional[str] = None, q: Optional[str] = None):
     return await db_list_doctors(specialization=specialization, query=q)
 
 @router.get("/doctors/specializations")
 @router.get("/doctors/specializations/list")
-async def list_specializations(current_user: dict = Depends(get_current_user)):
+async def list_specializations():
     return await db_list_specializations()
 
 @router.get("/doctors/{doctor_id}")
-async def get_doctor(doctor_id: str, current_user: dict = Depends(get_current_user)):
+async def get_doctor(doctor_id: str):
     doc = await db_get_doctor(doctor_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Doctor not found")
@@ -234,9 +234,11 @@ async def list_patients(q: Optional[str] = None, current_user: dict = Depends(ge
     is_admin = current_user.get("role") == "admin"
     return await db_list_patients(query=q, user_id=current_user["_id"], is_admin=is_admin)
 
-# 5.7 Summary Statistics for Dashboard (User-Isolated + Admin)
+# 5.7 Summary Statistics for Dashboard (Guest-safe + User-Isolated + Admin)
 @router.get("/stats")
-async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
+async def get_dashboard_stats(current_user: Optional[dict] = Depends(get_optional_user)):
+    if not current_user:
+        return await db_get_dashboard_stats(user_id=None, is_admin=False)
     is_admin = current_user.get("role") == "admin"
     return await db_get_dashboard_stats(user_id=current_user["_id"], is_admin=is_admin)
 

@@ -840,12 +840,7 @@
                 <div class="auth-step-panel active" id="authStepRequest">
                     <div style="margin-bottom: 1.25rem;">
                         <h4 style="font-size: 1.15rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.25rem;">Sign In or Register</h4>
-                        <p style="font-size: 0.82rem; color: var(--text-muted);">Enter your email or phone to receive a secure one-time passcode.</p>
-                    </div>
-
-                    <div class="auth-channel-tabs">
-                        <button class="auth-channel-tab active" id="authTabEmail" type="button">✉️ Email Address</button>
-                        <button class="auth-channel-tab" id="authTabPhone" type="button">📱 Phone Number</button>
+                        <p style="font-size: 0.82rem; color: var(--text-muted);">Enter your email address to receive a secure one-time passcode.</p>
                     </div>
 
                     <form id="authRequestForm" onsubmit="return false;">
@@ -856,12 +851,7 @@
 
                         <div class="form-group" id="authEmailGroup">
                             <label for="authEmailInput">Email Address <span style="color:#ef4444;">*</span></label>
-                            <input type="email" id="authEmailInput" class="form-input" placeholder="user@example.com">
-                        </div>
-
-                        <div class="form-group" id="authPhoneGroup" style="display: none;">
-                            <label for="authPhoneInput">Mobile Phone Number <span style="color:#ef4444;">*</span></label>
-                            <input type="tel" id="authPhoneInput" class="form-input" placeholder="+91 9876543210">
+                            <input type="email" id="authEmailInput" class="form-input" placeholder="user@example.com" required>
                         </div>
 
                         <div style="background: #F0F9FF; border: 1px solid #BAE6FD; border-radius: var(--radius-md); padding: 0.65rem 0.85rem; font-size: 0.76rem; color: #0369A1; margin-bottom: 1.25rem;">
@@ -877,7 +867,7 @@
                 <!-- STEP 2: Verify OTP -->
                 <div class="auth-step-panel" id="authStepVerify" style="display: none;">
                     <div style="margin-bottom: 1rem;">
-                        <button class="panel-link" id="authBackToRequestBtn" style="margin-bottom: 0.5rem; display: inline-flex;">← Change email / phone</button>
+                        <button type="button" class="panel-link" id="authBackToRequestBtn" style="margin-bottom: 0.5rem; display: inline-flex;">← Change email address</button>
                         <h4 style="font-size: 1.15rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.25rem;">Enter Verification Code</h4>
                         <p style="font-size: 0.82rem; color: var(--text-muted);">
                             Code sent to: <strong id="authTargetDisplay" style="color: var(--brand-primary);">user@example.com</strong>

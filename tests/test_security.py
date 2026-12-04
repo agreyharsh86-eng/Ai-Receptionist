@@ -41,13 +41,32 @@ class TestSecurityAndIsolation(unittest.TestCase):
         self.assertEqual(self.user_b.get("role"), "patient")
         self.assertEqual(self.admin.get("role"), "admin")
 
-    def test_02_unauthenticated_requests_rejected(self):
+    def test_02_unauthenticated_requests_and_guest_browsing(self):
+        # Guest browsing endpoints must work without login
+        self.assertEqual(self.client.get("/api/doctors").status_code, 200)
+        self.assertEqual(self.client.get("/api/company").status_code, 200)
+        guest_stats = self.client.get("/api/stats")
+        self.assertEqual(guest_stats.status_code, 200)
+        self.assertEqual(guest_stats.json()["total_appointments"], 0)
+
+        # Unauthenticated booking must be rejected by backend (401)
+        unauth_book = self.client.post(
+            "/api/appointments",
+            json={
+                "visitor_name": "Guest Intruder",
+                "contact_info": "guest@example.com",
+                "staff_or_department": "Dr. Arun Prakash Sharma",
+                "date": (date.today() + timedelta(days=5)).isoformat(),
+                "time_slot": "10:00 AM",
+            },
+        )
+        self.assertEqual(unauth_book.status_code, 401)
+
         for method, path in [
             ("GET", "/api/appointments"),
             ("GET", "/api/patients"),
             ("GET", "/api/messages"),
             ("GET", "/api/call-logs"),
-            ("GET", "/api/stats"),
             ("GET", "/api/analytics"),
             ("GET", "/api/admin/users"),
             ("GET", "/api/admin/overview"),
@@ -189,12 +208,14 @@ class TestSecurityAndIsolation(unittest.TestCase):
 
     def test_07_httponly_cookie_and_csrf_protection(self):
         cookie_client = TestClient(app)
-        from unittest.mock import patch
-        with patch("app.api.auth_routes.generate_otp", return_value="123456"):
-            cookie_client.post("/api/auth/send-otp", json={"identifier": "+15550008888", "channel": "phone"})
+        from unittest.mock import patch, AsyncMock
+        with patch("app.api.auth_routes.generate_otp", return_value="123456"), \
+             patch("app.api.auth_routes.deliver_otp", new=AsyncMock(return_value={"delivered": True, "provider": "mock"})):
+            res_send = cookie_client.post("/api/auth/send-otp", json={"identifier": "cookie.user@gmail.com", "channel": "email"})
+            self.assertEqual(res_send.status_code, 200)
         res_verify = cookie_client.post(
             "/api/auth/verify-otp",
-            json={"identifier": "+15550008888", "otp": "123456", "name": "Cookie User"},
+            json={"identifier": "cookie.user@gmail.com", "otp": "123456", "name": "Cookie User"},
         )
         self.assertEqual(res_verify.status_code, 200)
         self.assertIn(config.SESSION_COOKIE_NAME, res_verify.cookies)
