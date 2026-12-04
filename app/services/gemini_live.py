@@ -72,6 +72,8 @@ class LiveSessionManager:
         client_send_cb: Callable[[Dict[str, Any]], Any],
         api_key: Optional[str] = None,
         voice_name: Optional[str] = None,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
     ):
         self.client_send = client_send_cb
         self.api_key = (
@@ -80,6 +82,8 @@ class LiveSessionManager:
         self.voice_name = voice_name or getattr(
             config, "DEFAULT_VOICE", "Aoede"
         )
+        self.user_id = user_id
+        self.is_admin = is_admin
         self.is_running = False
         self.session = None
         self.started_at = datetime.now()
@@ -253,6 +257,10 @@ class LiveSessionManager:
         if tool_name in TOOL_REGISTRY:
             try:
                 tool_fn = TOOL_REGISTRY[tool_name]
+                if tool_name in ("book_appointment", "cancel_appointment", "leave_message"):
+                    if self.user_id:
+                        tool_args["user_id"] = self.user_id
+                    tool_args["is_admin"] = self.is_admin
                 if inspect.iscoroutinefunction(tool_fn):
                     result = await tool_fn(**tool_args)
                 elif callable(tool_fn):
@@ -414,6 +422,7 @@ class LiveSessionManager:
                 summary=summary,
                 full_transcript=transcript_str,
                 actions_taken=actions_str,
+                user_id=self.user_id,
             )
         except Exception as e:
             logger.error(f"Failed to save call log: {e}")

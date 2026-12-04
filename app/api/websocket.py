@@ -7,6 +7,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from typing import Optional
 
 from app.services.gemini_live import LiveSessionManager
+from app.services.auth_service import authenticate_websocket
 import app.config as config
 
 logger = logging.getLogger("websocket_api")
@@ -18,8 +19,13 @@ async def websocket_live_endpoint(
     api_key: Optional[str] = Query(None),
     voice: Optional[str] = Query(None)
 ):
+    user = await authenticate_websocket(websocket)
+    if not user:
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+
     await websocket.accept()
-    logger.info("Client WebSocket connected to /ws/live")
+    logger.info(f"Authenticated client WebSocket connected to /ws/live (user={user['_id']})")
 
     # Queue for routing inbound messages from browser to Gemini Live
     inbound_queue = asyncio.Queue()
@@ -37,7 +43,9 @@ async def websocket_live_endpoint(
     session_manager = LiveSessionManager(
         client_send_cb=client_send_callback,
         api_key=effective_api_key,
-        voice_name=effective_voice
+        voice_name=effective_voice,
+        user_id=str(user["_id"]),
+        is_admin=(user.get("role") == "admin"),
     )
 
     # Launch Gemini Live session in background

@@ -34,9 +34,15 @@ class TestReceptionistBackend(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # Run async init_db
+        # Run async init_db and create authenticated admin TestClient
         asyncio.run(init_db())
+        import app.config as config
+        from app.services.auth_service import create_access_token
+        config.ADMIN_EMAILS.add("test.admin@hrenterprises.com")
+        admin_user = asyncio.run(upsert_user_on_login("test.admin@hrenterprises.com", "email", "Test Admin"))
+        token = create_access_token(admin_user)
         cls.client = TestClient(app)
+        cls.client.headers.update({"Authorization": f"Bearer {token}"})
 
     def test_01_company_info(self):
         res = self.client.get("/api/company")
@@ -86,7 +92,7 @@ class TestReceptionistBackend(unittest.TestCase):
                 purpose="Annual Enterprise Software Contract Review"
             )
             # Cancel
-            cancel_res = await cancel_appointment("Alexander Hamilton", target_date)
+            cancel_res = await cancel_appointment("Alexander Hamilton", target_date, is_admin=True)
             return book_res, cancel_res
 
         book_res, cancel_res = asyncio.run(run_booking())
@@ -174,7 +180,7 @@ class TestReceptionistBackend(unittest.TestCase):
             )
 
             # 4. Cancel to clean up
-            cancel_res = await cancel_appointment("Vikramaditya Rao", target_date)
+            cancel_res = await cancel_appointment("Vikramaditya Rao", target_date, is_admin=True)
             return doc_res, avail_res, book_res, cancel_res
 
         doc_res, avail_res, book_res, cancel_res = asyncio.run(run_flow())
@@ -287,10 +293,10 @@ class TestReceptionistBackend(unittest.TestCase):
 
         # Verify verified booking in database
         async def check_and_clean_db():
-            appts = await list_appointments(status="Confirmed")
+            appts = await list_appointments(status="Confirmed", is_admin=True)
             row = next((a for a in appts if a.get("visitor_name") == "Sarah Connor"), None)
             if row:
-                await update_appointment_status(row.get("id") or row.get("_id"), "Cancelled")
+                await update_appointment_status(row.get("id") or row.get("_id"), "Cancelled", is_admin=True)
             return row
 
         row = asyncio.run(check_and_clean_db())
@@ -396,10 +402,10 @@ class TestReceptionistBackend(unittest.TestCase):
 
         # Verify that Diana Prince was actually saved to database
         async def check_booking():
-            appts = await list_appointments()
+            appts = await list_appointments(is_admin=True)
             row = next((a for a in appts if a.get("visitor_name") == "Diana Prince"), None)
             if row:
-                await update_appointment_status(row.get("id") or row.get("_id"), "Cancelled")
+                await update_appointment_status(row.get("id") or row.get("_id"), "Cancelled", is_admin=True)
             return row
 
         saved = asyncio.run(check_booking())
@@ -543,7 +549,7 @@ class TestReceptionistBackend(unittest.TestCase):
                 purpose="Cardiology Checkup",
             )
             self.assertEqual(res1["status"], "confirmed")
-            appts = await list_appointments()
+            appts = await list_appointments(is_admin=True)
             bruce_appt = next((a for a in appts if a.get("visitor_name") == "Bruce Wayne" and a.get("date") == target_date), None)
             self.assertIsNotNone(bruce_appt)
             self.assertTrue(bool(bruce_appt.get("patient_id")))
@@ -560,7 +566,7 @@ class TestReceptionistBackend(unittest.TestCase):
             self.assertEqual(res2["status"], "conflict")
 
             # Cleanup
-            await update_appointment_status(bruce_appt.get("id") or bruce_appt.get("_id"), "Cancelled")
+            await update_appointment_status(bruce_appt.get("id") or bruce_appt.get("_id"), "Cancelled", is_admin=True)
 
         asyncio.run(check_users_and_patients())
 

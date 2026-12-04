@@ -471,7 +471,9 @@ async def cancel_appointment(visitor_name: str = "", date_str: str = "", **kwarg
     raw_date = date_str or kwargs.get("date") or kwargs.get("appointment_date") or ""
     clean_date = normalize_date_str(raw_date)
 
-    appointment = await find_and_cancel_appointment(patient, clean_date)
+    user_id = kwargs.get("user_id")
+    is_admin = bool(kwargs.get("is_admin", False))
+    appointment = await find_and_cancel_appointment(patient, clean_date, user_id=user_id, is_admin=is_admin)
 
     if not appointment:
         return {
@@ -521,6 +523,7 @@ async def leave_message(
         recipient_name=target_name,
         message=msg_body,
         urgency=urgency_level,
+        user_id=kwargs.get("user_id"),
     )
 
     return {

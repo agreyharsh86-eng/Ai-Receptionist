@@ -155,8 +155,8 @@ class TestAuthSystem(unittest.TestCase):
 
     def test_08_protected_me_endpoint(self):
         """GET /api/auth/me requires valid Bearer token."""
-        # Unauthenticated request
-        unauth_res = self.client.get("/api/auth/me")
+        # Unauthenticated request (fresh client without session cookie)
+        unauth_res = TestClient(app).get("/api/auth/me")
         self.assertEqual(unauth_res.status_code, 401)
 
         # Authenticated request

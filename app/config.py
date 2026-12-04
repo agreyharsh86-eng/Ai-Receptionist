@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -31,6 +32,37 @@ def has_valid_api_key() -> bool:
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8000"))
 
+def get_allowed_origins() -> list[str]:
+    """Build CORS allowed origins list for local development and production."""
+    origins: list[str] = []
+    raw_origins = os.getenv("ALLOWED_ORIGINS", "")
+    for item in raw_origins.split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned and cleaned not in origins:
+            origins.append(cleaned)
+
+    for env_url in (os.getenv("RENDER_EXTERNAL_URL", ""), os.getenv("PUBLIC_BASE_URL", "")):
+        cleaned = env_url.strip().rstrip("/")
+        if (
+            cleaned
+            and cleaned.startswith(("http://", "https://"))
+            and "your-ngrok-or-domain" not in cleaned
+            and cleaned not in origins
+        ):
+            origins.append(cleaned)
+
+    if os.getenv("APP_ENV", "development").strip().lower() != "production":
+        for dev_origin in (
+            f"http://localhost:{PORT}",
+            f"http://127.0.0.1:{PORT}",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ):
+            if dev_origin not in origins:
+                origins.append(dev_origin)
+
+    return origins
+
 # Receptionist Persona Configuration
 RECEPTIONIST_NAME = "Jack"
 COMPANY_NAME = "HR Enterprises"
@@ -57,6 +89,24 @@ JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "10080")) # 7 days
 OTP_EXPIRE_SECONDS = int(os.getenv("OTP_EXPIRE_SECONDS", "30")) # 30 seconds expiry as required
 OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "3"))
+
+# Cookie & CSRF Security Settings
+SESSION_COOKIE_NAME = "jack_session"
+CSRF_COOKIE_NAME = "jack_csrf"
+COOKIE_SECURE = APP_ENV == "production"
+COOKIE_SAMESITE = "lax"
+
+# Administrator Identity Configuration (Backend-only, never exposed to frontend)
+ADMIN_EMAILS = {
+    e.strip().lower()
+    for e in os.getenv("ADMIN_EMAILS", "").split(",")
+    if e.strip()
+}
+ADMIN_PHONES = {
+    re.sub(r"[\s\-\(\)]", "", p.strip())
+    for p in os.getenv("ADMIN_PHONES", "").split(",")
+    if p.strip()
+}
 
 # Resend Email Delivery Configuration
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")

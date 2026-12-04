@@ -18,15 +18,17 @@ import app.config as config
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Initialize SQLite legacy tables if needed & MongoDB unified store
-    await init_db()
+    # Startup: Initialize MongoDB unified store (skip local SQLite file in production)
+    if not config.MONGO_STRICT:
+        await init_db()
     await init_mongo()
     print("=" * 60)
     print(f"[*] {config.COMPANY_NAME} AI Receptionist System Initialized")
     print(f"[*] Receptionist Persona: {config.RECEPTIONIST_NAME}")
-    print(f"[*] Gemini API Key configured: {bool(config.GEMINI_API_KEY)}")
+    print(f"[*] Gemini API Key configured: {config.has_valid_api_key()}")
     print(f"[*] Live Model: {config.GEMINI_LIVE_MODEL}")
     print(f"[*] MongoDB DB: {config.MONGODB_DB_NAME} (connected={is_mongo_connected()})")
+    print(f"[*] Allowed CORS Origins: {config.get_allowed_origins()}")
     print(f"[*] Server running at: http://{config.HOST}:{config.PORT}")
     print("=" * 60)
     yield
@@ -42,7 +44,7 @@ app = FastAPI(
 # CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=config.get_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -63,6 +65,14 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 # Mount static files
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+@app.get("/health")
+async def health_check():
+    return {
+        "status": "ok",
+        "mongo_connected": is_mongo_connected(),
+        "env": config.APP_ENV,
+    }
 
 @app.get("/")
 async def serve_index(request: Request):

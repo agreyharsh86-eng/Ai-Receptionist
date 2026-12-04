@@ -9,9 +9,11 @@ from app.database_mongo import (
     list_company_info,
     list_staff,
     list_appointments as db_list_appointments,
+    get_appointment as db_get_appointment,
     update_appointment_status as db_update_appointment_status,
     cancel_latest_confirmed_appointment,
     list_messages as db_list_messages,
+    get_message as db_get_message,
     mark_message_read as db_mark_message_read,
     delete_message as db_delete_message,
     list_call_logs as db_list_call_logs,
@@ -21,11 +23,12 @@ from app.database_mongo import (
     create_doctor as db_create_doctor,
     delete_doctor as db_delete_doctor,
     list_patients as db_list_patients,
+    list_all_users as db_list_all_users,
     get_dashboard_stats as db_get_dashboard_stats,
     get_analytics_metrics as db_get_analytics_metrics,
 )
 import app.config as config
-from app.services.auth_service import get_optional_user
+from app.services.auth_service import get_current_user, require_admin
 from app.tools.receptionist_tools import (
     search_doctors,
     check_availability,
@@ -87,7 +90,7 @@ class AppointmentStatusUpdate(BaseModel):
 
 # 1. Company Info Endpoints
 @router.get("/company")
-async def get_company_details():
+async def get_company_details(current_user: dict = Depends(get_current_user)):
     info = await list_company_info()
     return {
         "name": config.COMPANY_NAME,
@@ -100,28 +103,27 @@ async def get_company_details():
 
 # 2. Staff Directory Endpoints
 @router.get("/directory")
-async def get_staff_directory(q: Optional[str] = None):
+async def get_staff_directory(q: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     return await list_staff(q)
 
-# 3. Appointments Endpoints
+# 3. Appointments Endpoints (User-Isolated + Admin)
 @router.get("/appointments")
-async def list_appointments(status: Optional[str] = None):
-    return await db_list_appointments(status=status)
+async def list_appointments(status: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    is_admin = current_user.get("role") == "admin"
+    return await db_list_appointments(status=status, user_id=current_user["_id"], is_admin=is_admin)
 
 @router.post("/appointments")
 async def create_appointment_endpoint(
     app_data: AppointmentCreate,
-    current_user: Optional[dict] = Depends(get_optional_user)
+    current_user: dict = Depends(get_current_user)
 ):
+    user_id = str(current_user["_id"])
     visitor_name = app_data.visitor_name
     contact_info = app_data.contact_info
-    user_id = None
-    if current_user:
-        user_id = str(current_user.get("_id") or current_user.get("id") or "") or None
-        if not visitor_name or visitor_name.strip() in ("", "Guest"):
-            visitor_name = current_user.get("name") or current_user.get("email") or current_user.get("phone_number")
-        if not contact_info or contact_info.strip() in ("", "N/A"):
-            contact_info = current_user.get("email") or current_user.get("phone_number")
+    if not visitor_name or visitor_name.strip() in ("", "Guest"):
+        visitor_name = current_user.get("name") or current_user.get("email") or current_user.get("phone_number")
+    if not contact_info or contact_info.strip() in ("", "N/A"):
+        contact_info = current_user.get("email") or current_user.get("phone_number")
 
     res = await book_appointment(
         visitor_name=visitor_name,
@@ -137,96 +139,157 @@ async def create_appointment_endpoint(
     return res
 
 @router.delete("/appointments/{appointment_id}")
-async def cancel_appointment_by_id(appointment_id: str):
-    updated = await db_update_appointment_status(appointment_id, "Cancelled")
+async def cancel_appointment_by_id(appointment_id: str, current_user: dict = Depends(get_current_user)):
+    existing = await db_get_appointment(appointment_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    is_admin = current_user.get("role") == "admin"
+    if not is_admin and str(existing.get("user_id", "")) != str(current_user["_id"]):
+        raise HTTPException(status_code=403, detail="Not authorized to cancel this appointment")
+
+    updated = await db_update_appointment_status(appointment_id, "Cancelled", user_id=current_user["_id"], is_admin=is_admin)
     if not updated:
         raise HTTPException(status_code=404, detail="Appointment not found")
     return {"status": "success", "message": f"Appointment #{appointment_id} marked as cancelled."}
 
-# 4. Caller Messages Endpoints
+# 4. Caller Messages Endpoints (User-Isolated + Admin)
 @router.get("/messages")
-async def list_messages(unread_only: bool = False):
-    return await db_list_messages(unread_only=unread_only)
+async def list_messages(unread_only: bool = False, current_user: dict = Depends(get_current_user)):
+    is_admin = current_user.get("role") == "admin"
+    return await db_list_messages(unread_only=unread_only, user_id=current_user["_id"], is_admin=is_admin)
 
 @router.post("/messages")
-async def create_message_endpoint(msg: MessageCreate):
+async def create_message_endpoint(msg: MessageCreate, current_user: dict = Depends(get_current_user)):
     res = await leave_message(
         caller_name=msg.caller_name,
         contact_info=msg.contact_info,
         recipient_name=msg.recipient_name,
         message=msg.message,
-        urgency=msg.urgency or "Normal"
+        urgency=msg.urgency or "Normal",
+        user_id=str(current_user["_id"]),
     )
     return res
 
 @router.patch("/messages/{message_id}/read")
-async def mark_message_read(message_id: str):
-    await db_mark_message_read(message_id)
+async def mark_message_read(message_id: str, current_user: dict = Depends(get_current_user)):
+    existing = await db_get_message(message_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Message not found")
+    is_admin = current_user.get("role") == "admin"
+    if not is_admin and str(existing.get("user_id", "")) != str(current_user["_id"]):
+        raise HTTPException(status_code=403, detail="Not authorized to modify this message")
+    await db_mark_message_read(message_id, user_id=current_user["_id"], is_admin=is_admin)
     return {"status": "success"}
 
 @router.delete("/messages/{message_id}")
-async def delete_message(message_id: str):
-    await db_delete_message(message_id)
+async def delete_message(message_id: str, current_user: dict = Depends(get_current_user)):
+    existing = await db_get_message(message_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Message not found")
+    is_admin = current_user.get("role") == "admin"
+    if not is_admin and str(existing.get("user_id", "")) != str(current_user["_id"]):
+        raise HTTPException(status_code=403, detail="Not authorized to delete this message")
+    await db_delete_message(message_id, user_id=current_user["_id"], is_admin=is_admin)
     return {"status": "success"}
 
-# 5. Call Logs
+# 5. Call Logs (User-Isolated + Admin)
 @router.get("/call-logs")
-async def list_call_logs():
-    return await db_list_call_logs(limit=30)
+async def list_call_logs(current_user: dict = Depends(get_current_user)):
+    is_admin = current_user.get("role") == "admin"
+    return await db_list_call_logs(limit=30, user_id=current_user["_id"], is_admin=is_admin)
 
-# 5.5 Doctors Directory
+# 5.5 Doctors Directory (Read: Authenticated Users; Write: Admin Only)
 @router.get("/doctors")
-async def list_doctors(specialization: Optional[str] = None, q: Optional[str] = None):
+async def list_doctors(specialization: Optional[str] = None, q: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     return await db_list_doctors(specialization=specialization, query=q)
 
 @router.get("/doctors/specializations")
 @router.get("/doctors/specializations/list")
-async def list_specializations():
+async def list_specializations(current_user: dict = Depends(get_current_user)):
     return await db_list_specializations()
 
 @router.get("/doctors/{doctor_id}")
-async def get_doctor(doctor_id: str):
+async def get_doctor(doctor_id: str, current_user: dict = Depends(get_current_user)):
     doc = await db_get_doctor(doctor_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Doctor not found")
     return doc
 
 @router.post("/doctors")
-async def add_doctor(doc: DoctorCreate):
+async def add_doctor(doc: DoctorCreate, admin_user: dict = Depends(require_admin)):
     created = await db_create_doctor(doc.model_dump())
     doc_id = created.get("id") or created.get("_id")
     return {"status": "success", "id": doc_id, "message": f"Doctor {doc.name} successfully registered."}
 
 @router.delete("/doctors/{doctor_id}")
-async def remove_doctor(doctor_id: str):
+async def remove_doctor(doctor_id: str, admin_user: dict = Depends(require_admin)):
     deleted = await db_delete_doctor(doctor_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Doctor not found")
     return {"status": "success", "message": f"Doctor #{doctor_id} removed successfully."}
 
-# 5.6 Patients Directory & History
+# 5.6 Patients Directory & History (User-Isolated + Admin)
 @router.get("/patients")
-async def list_patients(q: Optional[str] = None):
-    return await db_list_patients(query=q)
+async def list_patients(q: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    is_admin = current_user.get("role") == "admin"
+    return await db_list_patients(query=q, user_id=current_user["_id"], is_admin=is_admin)
 
-# 5.7 Summary Statistics for Dashboard
+# 5.7 Summary Statistics for Dashboard (User-Isolated + Admin)
 @router.get("/stats")
-async def get_dashboard_stats():
-    return await db_get_dashboard_stats()
+async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
+    is_admin = current_user.get("role") == "admin"
+    return await db_get_dashboard_stats(user_id=current_user["_id"], is_admin=is_admin)
 
-# 5.7.1 Detailed Healthcare Analytics
+# 5.7.1 Detailed Healthcare Analytics (User-Isolated + Admin)
 @router.get("/analytics")
-async def get_analytics_metrics():
+async def get_analytics_metrics(current_user: dict = Depends(get_current_user)):
     """Retrieve operational analytics for appointments, departments, and AI reception call metrics."""
-    return await db_get_analytics_metrics()
+    is_admin = current_user.get("role") == "admin"
+    return await db_get_analytics_metrics(user_id=current_user["_id"], is_admin=is_admin)
 
-# 5.8 Update Appointment Status
+# 5.8 Update Appointment Status (Owner or Admin)
 @router.patch("/appointments/{appointment_id}/status")
-async def update_appointment_status(appointment_id: str, status_update: AppointmentStatusUpdate):
-    updated = await db_update_appointment_status(appointment_id, status_update.status)
+async def update_appointment_status(
+    appointment_id: str,
+    status_update: AppointmentStatusUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    existing = await db_get_appointment(appointment_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    is_admin = current_user.get("role") == "admin"
+    if not is_admin and str(existing.get("user_id", "")) != str(current_user["_id"]):
+        raise HTTPException(status_code=403, detail="Not authorized to update this appointment")
+
+    updated = await db_update_appointment_status(
+        appointment_id, status_update.status, user_id=current_user["_id"], is_admin=is_admin
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="Appointment not found")
     return {"status": "success", "message": f"Appointment #{appointment_id} updated to {status_update.status}."}
+
+# 5.9 Admin-Only User Management Endpoints
+@router.get("/admin/users")
+async def admin_list_users(admin_user: dict = Depends(require_admin)):
+    """Admin-only: retrieve all registered users."""
+    users = await db_list_all_users()
+    return {"status": "success", "count": len(users), "users": users}
+
+@router.get("/admin/overview")
+async def admin_overview(admin_user: dict = Depends(require_admin)):
+    """Admin-only: complete administrative overview across all users and records."""
+    users = await db_list_all_users()
+    appts = await db_list_appointments(is_admin=True)
+    patients = await db_list_patients(is_admin=True)
+    calls = await db_list_call_logs(limit=50, is_admin=True)
+    return {
+        "status": "success",
+        "total_users": len(users),
+        "users": users,
+        "total_appointments": len(appts),
+        "total_patients": len(patients),
+        "total_calls": len(calls),
+    }
 
 # 6. Configuration Endpoints
 @router.get("/config")
@@ -242,13 +305,18 @@ async def get_config():
     }
 
 @router.post("/config/key")
-async def set_api_key(data: ApiKeyUpdate):
+async def set_api_key(data: ApiKeyUpdate, admin_user: dict = Depends(require_admin)):
     if not data.api_key.strip():
         raise HTTPException(status_code=400, detail="API key cannot be empty")
     config.GEMINI_API_KEY = data.api_key.strip()
     return {"status": "success", "message": "API key updated successfully"}
 
-async def handle_conversational_chat(query: str, history: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
+async def handle_conversational_chat(
+    query: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Dict[str, Any]:
     """Conversational AI Reasoning Engine for Healthcare Front-Desk Concierge.
     
     Provides natural multi-turn dialogue, symptom matching, doctor directory search,
@@ -536,7 +604,8 @@ async def handle_conversational_chat(query: str, history: Optional[List[Dict[str
             staff_or_department=target_doc,
             date_str=appt_date,
             time_slot=slot,
-            purpose=f"Medical consultation ({spec})"
+            purpose=f"Medical consultation ({spec})",
+            user_id=user_id,
         )
         actions_taken.append({
             "tool": "book_appointment",
@@ -669,7 +738,7 @@ async def handle_conversational_chat(query: str, history: Optional[List[Dict[str
     # View Existing Appointments
     # -------------------------------------------------------------------------
     if any(w in text for w in ["appointment", "appointments", "booking", "bookings"]) and any(w in text for w in ["show", "view", "list", "check", "my", "upcoming", "status"]):
-        all_appts = await db_list_appointments()
+        all_appts = await db_list_appointments(user_id=user_id, is_admin=is_admin)
         rows = [a for a in all_appts if a.get("status") != "Cancelled"][:4]
         actions_taken.append({"tool": "list_appointments", "args": {}})
         if rows:
@@ -688,7 +757,7 @@ async def handle_conversational_chat(query: str, history: Optional[List[Dict[str
     # Cancel Appointment
     # -------------------------------------------------------------------------
     if any(w in text for w in ["cancel appointment", "cancel booking", "cancel my appointment"]):
-        row = await cancel_latest_confirmed_appointment()
+        row = await cancel_latest_confirmed_appointment(user_id=user_id, is_admin=is_admin)
         if row:
             actions_taken.append({"tool": "cancel_appointment", "args": {"id": row.get("id") or row.get("_id")}})
             return {
@@ -797,11 +866,13 @@ handle_demo_chat = handle_conversational_chat
 
 # 7. Text Chat & Fallback Endpoint
 @router.post("/chat")
-async def text_chat_endpoint(chat_req: TextChatRequest):
+async def text_chat_endpoint(chat_req: TextChatRequest, current_user: dict = Depends(get_current_user)):
+    user_id = str(current_user["_id"])
+    is_admin = current_user.get("role") == "admin"
     active_key = (chat_req.api_key or config.GEMINI_API_KEY).strip()
     if not config.is_valid_gemini_key(active_key):
         # Fall back to built-in front-desk knowledge and conversational booking engine
-        return await handle_conversational_chat(chat_req.message, chat_req.history)
+        return await handle_conversational_chat(chat_req.message, chat_req.history, user_id=user_id, is_admin=is_admin)
 
     try:
         from google import genai
@@ -884,6 +955,9 @@ When a patient expresses an intent to book an appointment (e.g. "book an appoint
                 tool_result = {"error": f"Tool '{fn_name}' not recognized"}
                 if fn_name in TOOL_REGISTRY:
                     tool_fn = TOOL_REGISTRY[fn_name]
+                    if fn_name in ("book_appointment", "cancel_appointment", "leave_message"):
+                        fn_args["user_id"] = user_id
+                        fn_args["is_admin"] = is_admin
                     try:
                         if inspect.iscoroutinefunction(tool_fn):
                             tool_result = await tool_fn(**fn_args)
@@ -918,7 +992,7 @@ When a patient expresses an intent to book an appointment (e.g. "book an appoint
         logger.error(f"Gemini API chat error: {e}", exc_info=True)
         # Graceful fallback to conversational chat engine if network/key issues occur
         try:
-            return await handle_conversational_chat(chat_req.message, chat_req.history)
+            return await handle_conversational_chat(chat_req.message, chat_req.history, user_id=user_id, is_admin=is_admin)
         except Exception as inner_ex:
             logger.error(f"Conversational fallback error: {inner_ex}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))

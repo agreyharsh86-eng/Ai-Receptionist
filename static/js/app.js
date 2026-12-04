@@ -17,9 +17,11 @@ document.addEventListener('DOMContentLoaded', () => {
         isAssistantOpen: false,
         isSpeechRecognitionMode: false,
         apiKey: localStorage.getItem('gemini_api_key') || '',
+        serverHasApiKey: false,
         voice: localStorage.getItem('receptionist_voice') || 'Aoede',
         customWsUrl: localStorage.getItem('custom_ws_url') || '',
         ws: null,
+        wsKeepaliveInterval: null,
         audioRecorder: null,
         audioPlayer: null,
         speechRecognition: null,
@@ -34,13 +36,33 @@ document.addEventListener('DOMContentLoaded', () => {
         currentApptFilter: 'all',
         currentCallFilter: 'all',
         selectedBookingDoctor: null,
-        authToken: localStorage.getItem('jack_auth_token') || '',
+        authToken: '',
         currentUser: null,
         authChannel: 'email',
         authIdentifier: '',
         otpTimerInterval: null,
         otpSecondsLeft: 30
     };
+
+    // Secure Cookie + Double-Submit CSRF Fetch Helper
+    function getCsrfToken() {
+        const match = document.cookie.match(/(?:^|;\s*)jack_csrf=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
+    function apiFetch(url, options = {}) {
+        const method = (options.method || 'GET').toUpperCase();
+        const headers = new Headers(options.headers || {});
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+            const csrf = getCsrfToken();
+            if (csrf) headers.set('X-CSRF-Token', csrf);
+        }
+        return fetch(url, {
+            ...options,
+            headers,
+            credentials: 'same-origin',
+        });
+    }
 
     // =========================================================================
     // 2. DOM Elements Cache
@@ -383,7 +405,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     async function loadDashboardStats() {
         try {
-            const res = await fetch('/api/stats');
+            const res = await apiFetch('/api/stats');
             if (!res.ok) return;
             const stats = await res.json();
 
@@ -409,7 +431,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function loadDashboardApptsPreview() {
         try {
-            const res = await fetch('/api/appointments');
+            const res = await apiFetch('/api/appointments');
             const appts = await res.json();
             state.allAppointments = appts;
 
@@ -448,8 +470,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function loadDashboardCallsPreview() {
         try {
             const [logsRes, msgsRes] = await Promise.all([
-                fetch('/api/call-logs'),
-                fetch('/api/messages')
+                apiFetch('/api/call-logs'),
+                apiFetch('/api/messages')
             ]);
             const logs = await logsRes.json();
             const msgs = await msgsRes.json();
@@ -505,7 +527,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     async function loadAppointments() {
         try {
-            const res = await fetch('/api/appointments');
+            const res = await apiFetch('/api/appointments');
             const appts = await res.json();
             state.allAppointments = appts;
             renderAppointments();
@@ -624,8 +646,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function loadDoctors() {
         try {
             const [docsRes, specsRes] = await Promise.all([
-                fetch('/api/doctors'),
-                fetch('/api/doctors/specializations/list')
+                apiFetch('/api/doctors'),
+                apiFetch('/api/doctors/specializations/list')
             ]);
             const docs = await docsRes.json();
             const specs = await specsRes.json();
@@ -740,7 +762,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     async function loadPatients() {
         try {
-            const res = await fetch('/api/patients');
+            const res = await apiFetch('/api/patients');
             const patients = await res.json();
             state.allPatients = patients;
             renderPatients();
@@ -821,8 +843,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function loadCallHistory() {
         try {
             const [logsRes, msgsRes] = await Promise.all([
-                fetch('/api/call-logs'),
-                fetch('/api/messages')
+                apiFetch('/api/call-logs'),
+                apiFetch('/api/messages')
             ]);
             const logs = await logsRes.json();
             const msgs = await msgsRes.json();
@@ -957,8 +979,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function loadAnalytics() {
         try {
             const [analyticsRes, statsRes] = await Promise.all([
-                fetch('/api/analytics'),
-                fetch('/api/stats')
+                apiFetch('/api/analytics'),
+                apiFetch('/api/stats')
             ]);
             const data = await analyticsRes.json();
             const stats = await statsRes.json();
@@ -1104,7 +1126,7 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem('custom_ws_url', customWs);
 
         if (key) {
-            fetch('/api/config/key', {
+            apiFetch('/api/config/key', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ api_key: key })
@@ -1196,7 +1218,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             setAiVisualState('thinking', 'Jack is thinking...');
             try {
-                const res = await fetch('/api/chat', {
+                const res = await apiFetch('/api/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -1274,8 +1296,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         setAiVisualState('connecting', 'Connecting audio stream...');
 
-        // If no Gemini key or on serverless proxy, fallback to SpeechRecognition
-        if (!state.apiKey && !state.customWsUrl) {
+        // Use WebSocket if client has a key, server has GEMINI_API_KEY, or custom WS URL is set
+        if (!state.apiKey && !state.serverHasApiKey && !state.customWsUrl) {
             startSpeechRecognitionFallback();
             return;
         }
@@ -1301,12 +1323,16 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             await state.audioRecorder.start();
 
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const isHttps = window.location.protocol === 'https:';
+            const protocol = isHttps ? 'wss:' : 'ws:';
             const queryParams = new URLSearchParams();
             if (state.apiKey) queryParams.set('api_key', state.apiKey);
             if (state.voice) queryParams.set('voice', state.voice);
 
-            const wsUrl = state.customWsUrl || `${protocol}//${window.location.host}/ws/live?${queryParams.toString()}`;
+            let wsUrl = state.customWsUrl || `${protocol}//${window.location.host}/ws/live?${queryParams.toString()}`;
+            if (isHttps && wsUrl.startsWith('ws://')) {
+                wsUrl = 'wss://' + wsUrl.slice(5);
+            }
             state.ws = new WebSocket(wsUrl);
 
             state.ws.onopen = () => {
@@ -1314,12 +1340,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (startVoiceCallBtn) startVoiceCallBtn.classList.add('active');
                 setAiVisualState('listening', 'Jack is listening...');
                 appendAssistantMessage('jack', 'Connected to front desk. Speak naturally or type anytime.');
+
+                if (state.wsKeepaliveInterval) clearInterval(state.wsKeepaliveInterval);
+                state.wsKeepaliveInterval = setInterval(() => {
+                    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                        state.ws.send(JSON.stringify({ type: 'ping' }));
+                    }
+                }, 25000);
             };
 
             state.ws.onmessage = (event) => {
                 try {
                     const msg = JSON.parse(event.data);
-                    if (msg.type === 'status' && msg.status === 'connected') {
+                    if (msg.type === 'pong') {
+                        return;
+                    } else if (msg.type === 'status' && msg.status === 'connected') {
                         setAiVisualState('listening', 'Jack is listening...');
                     } else if (msg.type === 'audio' && state.audioPlayer && msg.data) {
                         state.audioPlayer.playChunk(msg.data);
@@ -1333,6 +1368,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     } else if (msg.type === 'interrupted') {
                         if (state.audioPlayer) state.audioPlayer.interrupt();
                         setAiVisualState('listening', 'Jack is listening...');
+                    } else if (msg.type === 'error') {
+                        const errText = msg.message || 'Voice assistant connection error.';
+                        appendAssistantMessage('jack', `⚠️ ${errText}`);
+                        showToast(errText, 'error');
                     }
                 } catch (e) {
                     console.error('WebSocket parse error:', e);
@@ -1371,6 +1410,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (state.audioPlayer) {
             state.audioPlayer.close();
             state.audioPlayer = null;
+        }
+        if (state.wsKeepaliveInterval) {
+            clearInterval(state.wsKeepaliveInterval);
+            state.wsKeepaliveInterval = null;
         }
         if (state.ws) {
             try { state.ws.close(); } catch (e) { }
@@ -1531,7 +1574,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const reqHeaders = { 'Content-Type': 'application/json' };
                 if (state.authToken) reqHeaders['Authorization'] = `Bearer ${state.authToken}`;
 
-                const res = await fetch('/api/appointments', {
+                const res = await apiFetch('/api/appointments', {
                     method: 'POST',
                     headers: reqHeaders,
                     body: JSON.stringify({
@@ -1584,7 +1627,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 confirmAddDoctorBtn.disabled = true;
                 confirmAddDoctorBtn.textContent = 'Registering...';
 
-                const res = await fetch('/api/doctors', {
+                const res = await apiFetch('/api/doctors', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -1659,7 +1702,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     window.markAppointmentCompleted = async function (apptId) {
         try {
-            const res = await fetch(`/api/appointments/${apptId}/status`, {
+            const res = await apiFetch(`/api/appointments/${apptId}/status`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ status: 'Completed' })
@@ -1676,7 +1719,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.cancelAppointment = async function (apptId) {
         if (!confirm(`Are you sure you want to cancel appointment #${apptId}?`)) return;
         try {
-            const res = await fetch(`/api/appointments/${apptId}`, { method: 'DELETE' });
+            const res = await apiFetch(`/api/appointments/${apptId}`, { method: 'DELETE' });
             if (!res.ok) throw new Error('Cancellation failed');
             showToast(`Appointment #${apptId} has been cancelled`, 'info');
             loadAppointments();
@@ -1688,7 +1731,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     window.markMessageReadAndOpen = async function (msgId) {
         try {
-            await fetch(`/api/messages/${msgId}/read`, { method: 'PATCH' });
+            await apiFetch(`/api/messages/${msgId}/read`, { method: 'PATCH' });
             loadDashboardStats();
             loadCallHistory();
         } catch (e) { }
@@ -1732,21 +1775,32 @@ document.addEventListener('DOMContentLoaded', () => {
     if (authTabPhone) authTabPhone.addEventListener('click', () => switchAuthTab('phone'));
 
     function updateUserUI() {
+        const isAdmin = state.currentUser && state.currentUser.role === 'admin';
+        const addDocBtn = document.getElementById('addDoctorBtn');
+        const settingsNavBtn = document.querySelector('.nav-item[data-view="settingsView"]');
+        const openSettingsSideBtn = document.getElementById('openSettingsBtn');
+        const headerSettingsGear = document.getElementById('headerSettingsBtn');
+
+        if (addDocBtn) addDocBtn.style.display = isAdmin ? '' : 'none';
+        if (settingsNavBtn) settingsNavBtn.style.display = isAdmin ? '' : 'none';
+        if (openSettingsSideBtn) openSettingsSideBtn.style.display = isAdmin ? '' : 'none';
+        if (headerSettingsGear) headerSettingsGear.style.display = isAdmin ? '' : 'none';
+
         if (state.currentUser) {
             const displayName = state.currentUser.name || (state.currentUser.email ? state.currentUser.email.split('@')[0] : (state.currentUser.phone_number || 'User'));
-            const displayIdentifier = state.currentUser.email || state.currentUser.phone_number || 'Verified Account';
+            const displayRole = isAdmin ? 'Administrator • Full Access' : (state.currentUser.email || state.currentUser.phone_number || 'Patient Account');
 
             if (sidebarUserName) sidebarUserName.textContent = displayName;
-            if (sidebarUserRole) sidebarUserRole.textContent = displayIdentifier;
-            if (sidebarUserAvatar) sidebarUserAvatar.textContent = '👨‍⚕️';
+            if (sidebarUserRole) sidebarUserRole.textContent = displayRole;
+            if (sidebarUserAvatar) sidebarUserAvatar.textContent = isAdmin ? '🛡️' : '👤';
             if (sidebarAuthActionBtn) {
                 sidebarAuthActionBtn.title = 'Account Details / Sign Out';
                 sidebarAuthActionBtn.textContent = '👤';
             }
 
             if (topbarUserName) topbarUserName.textContent = displayName;
-            if (topbarUserStatus) topbarUserStatus.textContent = 'Online';
-            if (topbarUserAvatar) topbarUserAvatar.textContent = '👨‍⚕️';
+            if (topbarUserStatus) topbarUserStatus.textContent = isAdmin ? 'Admin' : 'Verified';
+            if (topbarUserAvatar) topbarUserAvatar.textContent = isAdmin ? '🛡️' : '👤';
         } else {
             if (sidebarUserName) sidebarUserName.textContent = 'Guest Portal';
             if (sidebarUserRole) sidebarUserRole.textContent = 'Click to Sign In / Register';
@@ -1857,7 +1911,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (authResendBtn) authResendBtn.disabled = true;
 
-            const res = await fetch('/api/auth/send-otp', {
+            const res = await apiFetch('/api/auth/send-otp', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1955,7 +2009,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 verifyOtpBtn.textContent = 'Verifying...';
             }
 
-            const res = await fetch('/api/auth/verify-otp', {
+            const res = await apiFetch('/api/auth/verify-otp', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1970,12 +2024,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (state.otpTimerInterval) clearInterval(state.otpTimerInterval);
 
-            state.authToken = data.token;
-            localStorage.setItem('jack_auth_token', data.token);
+            localStorage.removeItem('jack_auth_token');
+            state.authToken = '';
             state.currentUser = data.user;
 
             updateUserUI();
             setDashboardLocked(false);
+            loadAuthenticatedDashboard();
             showToast(`Welcome ${state.currentUser.name || 'User'}! Authentication successful.`, 'success');
             if (authModal) authModal.classList.remove('show');
         } catch (err) {
@@ -1993,12 +2048,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (verifyOtpBtn) verifyOtpBtn.addEventListener('click', handleVerifyOtp);
 
     async function handleLogout() {
-        try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (e) { }
+        try { await apiFetch('/api/auth/logout', { method: 'POST' }); } catch (e) { }
 
         if (state.otpTimerInterval) clearInterval(state.otpTimerInterval);
         localStorage.removeItem('jack_auth_token');
         state.authToken = '';
         state.currentUser = null;
+        state.allAppointments = [];
+        state.allPatients = [];
+        state.allCallLogs = [];
+        state.allMessages = [];
 
         updateUserUI();
         setDashboardLocked(true);
@@ -2024,32 +2083,33 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    async function checkAuthState() {
-        if (!state.authToken) {
-            updateUserUI();
-            setDashboardLocked(true);
-            openAuthModal();
-            return;
-        }
+    function loadAuthenticatedDashboard() {
+        loadDashboardStats();
+        loadAppointments();
+        loadDoctors();
+        loadPatients();
+        loadCallHistory();
+        loadAnalytics();
+    }
 
+    async function checkAuthState() {
+        localStorage.removeItem('jack_auth_token');
         try {
-            const res = await fetch('/api/auth/me', {
-                headers: { 'Authorization': `Bearer ${state.authToken}` }
-            });
+            const res = await apiFetch('/api/auth/me');
             if (res.ok) {
                 const data = await res.json();
                 state.currentUser = data.user;
                 updateUserUI();
                 setDashboardLocked(false);
+                loadAuthenticatedDashboard();
             } else {
-                localStorage.removeItem('jack_auth_token');
-                state.authToken = '';
                 state.currentUser = null;
                 updateUserUI();
                 setDashboardLocked(true);
                 openAuthModal();
             }
         } catch (e) {
+            state.currentUser = null;
             updateUserUI();
             setDashboardLocked(true);
             openAuthModal();
@@ -2081,14 +2141,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 3500);
     }
 
+    async function loadServerConfig() {
+        try {
+            const res = await apiFetch('/api/config');
+            if (res.ok) {
+                const cfg = await res.json();
+                state.serverHasApiKey = Boolean(cfg.has_api_key);
+                if (!localStorage.getItem('receptionist_voice') && cfg.default_voice) {
+                    state.voice = cfg.default_voice;
+                }
+            }
+        } catch (e) { }
+    }
+
     // =========================================================================
     // 16. Initial Application Boot
     // =========================================================================
+    loadServerConfig();
     checkAuthState();
-    loadDashboardStats();
-    loadAppointments();
-    loadDoctors();
-    loadPatients();
-    loadCallHistory();
-    loadAnalytics();
 });

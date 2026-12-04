@@ -797,6 +797,15 @@ async def find_user_by_identifier(identifier: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _resolve_user_role(identifier: str, is_email: bool) -> str:
+    """Assign 'admin' strictly from backend env allowlist; never auto-promote first user."""
+    if is_email and identifier in config.ADMIN_EMAILS:
+        return "admin"
+    if not is_email and _normalize_phone(identifier) in config.ADMIN_PHONES:
+        return "admin"
+    return "patient"
+
+
 async def upsert_user_on_login(
     identifier: str,
     channel: str,
@@ -809,12 +818,15 @@ async def upsert_user_on_login(
     is_email = (channel == "email") or ("@" in identifier)
     clean_id = identifier.strip().lower() if is_email else _normalize_phone(identifier)
     now = datetime.now(timezone.utc)
+    resolved_role = _resolve_user_role(clean_id, is_email)
 
     existing = await find_user_by_identifier(clean_id)
 
     if existing:
         user_id = str(existing["_id"])
         update_fields: Dict[str, Any] = {"last_login": now}
+        if resolved_role == "admin" and existing.get("role") != "admin":
+            update_fields["role"] = "admin"
         if is_email:
             update_fields["email_verified"] = True
         else:
@@ -840,7 +852,7 @@ async def upsert_user_on_login(
     # New user: omit None fields so partial unique indexes behave cleanly
     user_record: Dict[str, Any] = {
         "name": name.strip() if name else "",
-        "role": "patient",
+        "role": resolved_role,
         "email_verified": is_email,
         "phone_verified": not is_email,
         "is_active": True,
@@ -873,6 +885,39 @@ async def upsert_user_on_login(
     serialized = _serialize_doc(user_record)
     _local_users[user_id] = serialized
     return serialized
+
+
+async def update_user_profile(user_id: str, name: str) -> Optional[Dict[str, Any]]:
+    """Update only the authenticated user's display name."""
+    if not user_id:
+        return None
+    if _is_connected and _mongo_db is not None:
+        query = {"_id": ObjectId(user_id)} if ObjectId.is_valid(user_id) else {"_id": user_id}
+        doc = await _mongo_db["users"].find_one_and_update(
+            query,
+            {"$set": {"name": name}},
+            return_document=pymongo.ReturnDocument.AFTER,
+        )
+        return _serialize_doc(doc)
+
+    user = _local_users.get(str(user_id))
+    if user:
+        user["name"] = name
+        return _serialize_doc(user)
+    return None
+
+
+async def list_all_users() -> List[Dict[str, Any]]:
+    """Admin-only: list all registered users with safe fields."""
+    if _is_connected and _mongo_db is not None:
+        cursor = _mongo_db["users"].find({}).sort("created_at", pymongo.DESCENDING)
+        return [_serialize_doc(u) for u in await cursor.to_list(length=500)]
+
+    return sorted(
+        [_serialize_doc(u) for u in _local_users.values()],
+        key=lambda x: str(x.get("created_at", "")),
+        reverse=True,
+    )
 
 
 # =============================================================================
@@ -1030,14 +1075,21 @@ async def upsert_patient(
     now = datetime.now(timezone.utc)
 
     if _is_connected and _mongo_db is not None:
-        or_clauses: List[Dict[str, Any]] = [{"full_name": {"$regex": f"^{re.escape(clean_name)}$", "$options": "i"}}]
-        if norm_contact:
-            or_clauses.insert(0, {"contact_normalized": norm_contact})
-        existing = await _mongo_db["patients"].find_one({"$or": or_clauses})
+        existing = None
+        if user_id:
+            existing = await _mongo_db["patients"].find_one({"user_id": str(user_id)})
+        if not existing:
+            or_clauses: List[Dict[str, Any]] = []
+            if norm_contact:
+                or_clauses.append({"contact_normalized": norm_contact})
+            if not user_id:
+                or_clauses.append({"full_name": {"$regex": f"^{re.escape(clean_name)}$", "$options": "i"}})
+            if or_clauses:
+                existing = await _mongo_db["patients"].find_one({"$or": or_clauses})
         if existing:
             updates: Dict[str, Any] = {"updated_at": now}
             if user_id and not existing.get("user_id"):
-                updates["user_id"] = user_id
+                updates["user_id"] = str(user_id)
             if contact_info and not existing.get("contact_info"):
                 updates["contact_info"] = contact_info
                 updates["contact_normalized"] = norm_contact
@@ -1055,7 +1107,7 @@ async def upsert_patient(
         if "@" in (contact_info or ""):
             new_patient["email"] = contact_info.strip().lower()
         if user_id:
-            new_patient["user_id"] = user_id
+            new_patient["user_id"] = str(user_id)
         res = await _mongo_db["patients"].insert_one(new_patient)
         new_patient["_id"] = res.inserted_id
         return _serialize_doc(new_patient)
@@ -1064,9 +1116,16 @@ async def upsert_patient(
     return _serialize_doc(_upsert_local_patient(clean_name, contact_info, user_id=user_id))
 
 
-async def list_patients(query: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Return patient directory enriched with appointment history."""
-    appts = await list_appointments()
+async def list_patients(
+    query: Optional[str] = None,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> List[Dict[str, Any]]:
+    """Return patient directory scoped to owner (unless admin)."""
+    if not is_admin and not user_id:
+        return []
+
+    appts = await list_appointments(user_id=user_id, is_admin=is_admin)
     by_patient: Dict[str, List[Dict[str, Any]]] = {}
     for a in appts:
         key = a.get("patient_id") or a.get("visitor_name", "").lower()
@@ -1075,13 +1134,18 @@ async def list_patients(query: Optional[str] = None) -> List[Dict[str, Any]]:
 
     if _is_connected and _mongo_db is not None:
         mongo_q: Dict[str, Any] = {}
+        if not is_admin:
+            mongo_q["user_id"] = str(user_id)
         if query:
             rx = {"$regex": re.escape(query.strip()), "$options": "i"}
-            mongo_q = {"$or": [{"full_name": rx}, {"contact_info": rx}]}
+            search_q = {"$or": [{"full_name": rx}, {"contact_info": rx}]}
+            mongo_q = {"$and": [mongo_q, search_q]} if mongo_q else search_q
         patients = await _mongo_db["patients"].find(mongo_q).to_list(length=500)
     else:
         _ensure_local_seeded()
         patients = list(_local_patients)
+        if not is_admin:
+            patients = [p for p in patients if str(p.get("user_id", "")) == str(user_id)]
         if query:
             q = query.strip().lower()
             patients = [p for p in patients if q in p.get("full_name", "").lower() or q in p.get("contact_info", "").lower()]
@@ -1110,17 +1174,42 @@ async def list_patients(query: Optional[str] = None) -> List[Dict[str, Any]]:
 # Appointments Repository
 # =============================================================================
 
-async def list_appointments(status: Optional[str] = None) -> List[Dict[str, Any]]:
+async def list_appointments(
+    status: Optional[str] = None,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> List[Dict[str, Any]]:
+    if not is_admin and not user_id:
+        return []
+
     if _is_connected and _mongo_db is not None:
-        mongo_q: Dict[str, Any] = {"status": status} if status else {}
+        mongo_q: Dict[str, Any] = {}
+        if not is_admin:
+            mongo_q["user_id"] = str(user_id)
+        if status:
+            mongo_q["status"] = status
         cursor = _mongo_db["appointments"].find(mongo_q).sort([("date", pymongo.ASCENDING), ("time_slot", pymongo.ASCENDING)])
         return [_serialize_doc(a) for a in await cursor.to_list(length=500)]
 
     _ensure_local_seeded()
     rows = _local_appointments
+    if not is_admin:
+        rows = [a for a in rows if str(a.get("user_id", "")) == str(user_id)]
     if status:
         rows = [a for a in rows if a.get("status") == status]
     return sorted([_serialize_doc(a) for a in rows], key=lambda x: (x.get("date", ""), x.get("time_slot", "")))
+
+
+async def get_appointment(appointment_id: Any) -> Optional[Dict[str, Any]]:
+    if _is_connected and _mongo_db is not None:
+        doc = await _mongo_db["appointments"].find_one(_id_query(appointment_id))
+        return _serialize_doc(doc)
+
+    _ensure_local_seeded()
+    for a in _local_appointments:
+        if _match_id(a, appointment_id):
+            return _serialize_doc(a)
+    return None
 
 
 async def get_booked_slots(provider_name: str, department: str, date_str: str) -> set:
@@ -1211,11 +1300,21 @@ async def create_appointment_record(
     return {"conflict": False, "appointment": _serialize_doc(doc)}
 
 
-async def update_appointment_status(appointment_id: Any, new_status: str) -> Optional[Dict[str, Any]]:
+async def update_appointment_status(
+    appointment_id: Any,
+    new_status: str,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if not is_admin and not user_id:
+        return None
     now = datetime.now(timezone.utc)
     if _is_connected and _mongo_db is not None:
+        query = _id_query(appointment_id)
+        if not is_admin:
+            query = {"$and": [query, {"user_id": str(user_id)}]}
         doc = await _mongo_db["appointments"].find_one_and_update(
-            _id_query(appointment_id),
+            query,
             {"$set": {"status": new_status, "updated_at": now}},
             return_document=pymongo.ReturnDocument.AFTER,
         )
@@ -1224,21 +1323,33 @@ async def update_appointment_status(appointment_id: Any, new_status: str) -> Opt
     _ensure_local_seeded()
     for a in _local_appointments:
         if _match_id(a, appointment_id):
+            if not is_admin and str(a.get("user_id", "")) != str(user_id):
+                return None
             a["status"] = new_status
             a["updated_at"] = now
             return _serialize_doc(a)
     return None
 
 
-async def find_and_cancel_appointment(visitor_name: str, date_str: str) -> Optional[Dict[str, Any]]:
+async def find_and_cancel_appointment(
+    visitor_name: str,
+    date_str: str,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if not is_admin and not user_id:
+        return None
     now = datetime.now(timezone.utc)
     if _is_connected and _mongo_db is not None:
+        query: Dict[str, Any] = {
+            "visitor_name": {"$regex": re.escape(visitor_name), "$options": "i"},
+            "date": date_str,
+            "status": {"$ne": "Cancelled"},
+        }
+        if not is_admin:
+            query["user_id"] = str(user_id)
         doc = await _mongo_db["appointments"].find_one_and_update(
-            {
-                "visitor_name": {"$regex": re.escape(visitor_name), "$options": "i"},
-                "date": date_str,
-                "status": {"$ne": "Cancelled"},
-            },
+            query,
             {"$set": {"status": "Cancelled", "updated_at": now}},
             return_document=pymongo.ReturnDocument.AFTER,
         )
@@ -1247,18 +1358,31 @@ async def find_and_cancel_appointment(visitor_name: str, date_str: str) -> Optio
     _ensure_local_seeded()
     v_low = visitor_name.lower()
     for a in _local_appointments:
-        if v_low in a.get("visitor_name", "").lower() and a.get("date") == date_str and a.get("status") != "Cancelled":
+        if (
+            v_low in a.get("visitor_name", "").lower()
+            and a.get("date") == date_str
+            and a.get("status") != "Cancelled"
+            and (is_admin or str(a.get("user_id", "")) == str(user_id))
+        ):
             a["status"] = "Cancelled"
             a["updated_at"] = now
             return _serialize_doc(a)
     return None
 
 
-async def cancel_latest_confirmed_appointment() -> Optional[Dict[str, Any]]:
+async def cancel_latest_confirmed_appointment(
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if not is_admin and not user_id:
+        return None
     now = datetime.now(timezone.utc)
     if _is_connected and _mongo_db is not None:
+        query: Dict[str, Any] = {"status": "Confirmed"}
+        if not is_admin:
+            query["user_id"] = str(user_id)
         doc = await _mongo_db["appointments"].find_one_and_update(
-            {"status": "Confirmed"},
+            query,
             {"$set": {"status": "Cancelled", "updated_at": now}},
             sort=[("created_at", pymongo.DESCENDING)],
             return_document=pymongo.ReturnDocument.AFTER,
@@ -1267,7 +1391,7 @@ async def cancel_latest_confirmed_appointment() -> Optional[Dict[str, Any]]:
 
     _ensure_local_seeded()
     for a in reversed(_local_appointments):
-        if a.get("status") == "Confirmed":
+        if a.get("status") == "Confirmed" and (is_admin or str(a.get("user_id", "")) == str(user_id)):
             a["status"] = "Cancelled"
             a["updated_at"] = now
             return _serialize_doc(a)
@@ -1278,14 +1402,26 @@ async def cancel_latest_confirmed_appointment() -> Optional[Dict[str, Any]]:
 # Caller Messages & Call Logs Repositories
 # =============================================================================
 
-async def list_messages(unread_only: bool = False) -> List[Dict[str, Any]]:
+async def list_messages(
+    unread_only: bool = False,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> List[Dict[str, Any]]:
+    if not is_admin and not user_id:
+        return []
     if _is_connected and _mongo_db is not None:
-        mongo_q: Dict[str, Any] = {"is_read": False} if unread_only else {}
+        mongo_q: Dict[str, Any] = {}
+        if not is_admin:
+            mongo_q["user_id"] = str(user_id)
+        if unread_only:
+            mongo_q["is_read"] = False
         cursor = _mongo_db["caller_messages"].find(mongo_q).sort("created_at", pymongo.DESCENDING)
         return [_serialize_doc(m) for m in await cursor.to_list(length=200)]
 
     _ensure_local_seeded()
     rows = _local_messages
+    if not is_admin:
+        rows = [m for m in rows if str(m.get("user_id", "")) == str(user_id)]
     if unread_only:
         rows = [m for m in rows if not m.get("is_read")]
     return sorted([_serialize_doc(m) for m in rows], key=lambda x: str(x.get("created_at", "")), reverse=True)
@@ -1297,8 +1433,9 @@ async def create_message_record(
     recipient_name: str,
     message: str,
     urgency: str = "Normal",
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    doc = {
+    doc: Dict[str, Any] = {
         "caller_name": caller_name,
         "contact_info": contact_info,
         "recipient_name": recipient_name,
@@ -1307,6 +1444,8 @@ async def create_message_record(
         "is_read": False,
         "created_at": datetime.now(timezone.utc),
     }
+    if user_id:
+        doc["user_id"] = str(user_id)
     if _is_connected and _mongo_db is not None:
         res = await _mongo_db["caller_messages"].insert_one(doc)
         doc["_id"] = res.inserted_id
@@ -1321,39 +1460,81 @@ async def create_message_record(
     return _serialize_doc(doc)
 
 
-async def mark_message_read(message_id: Any) -> bool:
+async def get_message(message_id: Any) -> Optional[Dict[str, Any]]:
     if _is_connected and _mongo_db is not None:
-        res = await _mongo_db["caller_messages"].update_one(_id_query(message_id), {"$set": {"is_read": True}})
+        doc = await _mongo_db["caller_messages"].find_one(_id_query(message_id))
+        return _serialize_doc(doc)
+
+    _ensure_local_seeded()
+    for m in _local_messages:
+        if _match_id(m, message_id):
+            return _serialize_doc(m)
+    return None
+
+
+async def mark_message_read(
+    message_id: Any,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> bool:
+    if not is_admin and not user_id:
+        return False
+    if _is_connected and _mongo_db is not None:
+        query = _id_query(message_id)
+        if not is_admin:
+            query = {"$and": [query, {"user_id": str(user_id)}]}
+        res = await _mongo_db["caller_messages"].update_one(query, {"$set": {"is_read": True}})
         return res.matched_count > 0
 
     _ensure_local_seeded()
     for m in _local_messages:
         if _match_id(m, message_id):
+            if not is_admin and str(m.get("user_id", "")) != str(user_id):
+                return False
             m["is_read"] = True
             return True
     return False
 
 
-async def delete_message(message_id: Any) -> bool:
+async def delete_message(
+    message_id: Any,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> bool:
+    if not is_admin and not user_id:
+        return False
     if _is_connected and _mongo_db is not None:
-        res = await _mongo_db["caller_messages"].delete_one(_id_query(message_id))
+        query = _id_query(message_id)
+        if not is_admin:
+            query = {"$and": [query, {"user_id": str(user_id)}]}
+        res = await _mongo_db["caller_messages"].delete_one(query)
         return res.deleted_count > 0
 
     _ensure_local_seeded()
     for idx, m in enumerate(_local_messages):
         if _match_id(m, message_id):
+            if not is_admin and str(m.get("user_id", "")) != str(user_id):
+                return False
             _local_messages.pop(idx)
             return True
     return False
 
 
-async def list_call_logs(limit: int = 30) -> List[Dict[str, Any]]:
+async def list_call_logs(
+    limit: int = 30,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> List[Dict[str, Any]]:
+    if not is_admin and not user_id:
+        return []
     if _is_connected and _mongo_db is not None:
-        cursor = _mongo_db["call_logs"].find({}).sort("started_at", pymongo.DESCENDING).limit(limit)
+        mongo_q: Dict[str, Any] = {} if is_admin else {"user_id": str(user_id)}
+        cursor = _mongo_db["call_logs"].find(mongo_q).sort("started_at", pymongo.DESCENDING).limit(limit)
         return [_serialize_doc(c) for c in await cursor.to_list(length=limit)]
 
     _ensure_local_seeded()
-    rows = sorted([_serialize_doc(c) for c in _local_call_logs], key=lambda x: str(x.get("started_at", "")), reverse=True)
+    rows = _local_call_logs if is_admin else [c for c in _local_call_logs if str(c.get("user_id", "")) == str(user_id)]
+    rows = sorted([_serialize_doc(c) for c in rows], key=lambda x: str(x.get("started_at", "")), reverse=True)
     return rows[:limit]
 
 
@@ -1366,8 +1547,9 @@ async def save_call_log(
     summary: str,
     full_transcript: str,
     actions_taken: str,
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    doc = {
+    doc: Dict[str, Any] = {
         "session_id": session_id,
         "caller_identifier": caller_identifier,
         "started_at": started_at,
@@ -1377,6 +1559,8 @@ async def save_call_log(
         "full_transcript": full_transcript,
         "actions_taken": actions_taken,
     }
+    if user_id:
+        doc["user_id"] = str(user_id)
     if _is_connected and _mongo_db is not None:
         res = await _mongo_db["call_logs"].insert_one(doc)
         doc["_id"] = res.inserted_id
@@ -1395,12 +1579,15 @@ async def save_call_log(
 # Dashboard Stats & Analytics Aggregations
 # =============================================================================
 
-async def get_dashboard_stats() -> Dict[str, Any]:
+async def get_dashboard_stats(
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Dict[str, Any]:
     today_iso = date.today().isoformat()
-    appts = await list_appointments()
+    appts = await list_appointments(user_id=user_id, is_admin=is_admin)
     doctors = await list_doctors()
-    patients = await list_patients()
-    messages = await list_messages()
+    patients = await list_patients(user_id=user_id, is_admin=is_admin)
+    messages = await list_messages(user_id=user_id, is_admin=is_admin)
 
     total_appts = len(appts)
     avail_doctors = sum(1 for d in doctors if d.get("status") == "Available")
@@ -1416,7 +1603,7 @@ async def get_dashboard_stats() -> Dict[str, Any]:
         "total_appointments": total_appts,
         "available_doctors": avail_doctors,
         "total_doctors": total_doctors,
-        "registered_patients": max(total_patients, 1),
+        "registered_patients": total_patients if not is_admin else max(total_patients, 1),
         "pending_appointments": pending_appts,
         "today_appointments": today_appts,
         "completed_appointments": completed_appts,
@@ -1428,9 +1615,12 @@ async def get_dashboard_stats() -> Dict[str, Any]:
     }
 
 
-async def get_analytics_metrics() -> Dict[str, Any]:
-    appts = await list_appointments()
-    calls = await list_call_logs(limit=200)
+async def get_analytics_metrics(
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Dict[str, Any]:
+    appts = await list_appointments(user_id=user_id, is_admin=is_admin)
+    calls = await list_call_logs(limit=200, user_id=user_id, is_admin=is_admin)
 
     dept_counts: Dict[str, int] = {}
     status_counts: Dict[str, int] = {}

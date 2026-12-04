@@ -3,11 +3,12 @@ Authentication API Endpoints
 Handles OTP dispatch, OTP verification, user profile lookup, and session management.
 """
 import re
+import secrets
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Literal
 from pydantic import BaseModel, Field, validator
-from fastapi import APIRouter, HTTPException, Depends, status
+from fastapi import APIRouter, HTTPException, Depends, Request, Response, status
 
 import app.config as config
 from app.services.otp_service import (
@@ -21,7 +22,8 @@ from app.database_mongo import (
     get_active_otp,
     increment_otp_attempts,
     mark_otp_verified,
-    upsert_user_on_login
+    upsert_user_on_login,
+    update_user_profile,
 )
 from app.services.auth_service import (
     create_access_token,
@@ -126,11 +128,11 @@ async def send_otp(request: SendOtpRequest):
 
 
 @router.post("/verify-otp")
-async def verify_otp(request: VerifyOtpRequest):
+async def verify_otp(request: VerifyOtpRequest, response: Response):
     """
     Verify the 6-digit OTP code against MongoDB record.
     Invalidates on success (single-use) or on maximum failed attempts.
-    Returns JWT access token and user profile on success.
+    Sets HttpOnly session cookie + CSRF token cookie and returns user profile.
     """
     identifier = request.identifier
     if "@" not in identifier:
@@ -182,31 +184,91 @@ async def verify_otp(request: VerifyOtpRequest):
     # Issue JWT access token
     token = create_access_token(user_data={
         "id": user["_id"],
+        "role": user.get("role", "patient"),
         "email": user.get("email"),
         "phone_number": user.get("phone_number"),
         "name": user.get("name")
     })
 
+    csrf_token = secrets.token_urlsafe(32)
+    max_age = config.JWT_EXPIRE_MINUTES * 60
+
+    response.set_cookie(
+        key=config.SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=config.COOKIE_SECURE,
+        samesite=config.COOKIE_SAMESITE,
+        max_age=max_age,
+        path="/",
+    )
+    response.set_cookie(
+        key=config.CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=config.COOKIE_SECURE,
+        samesite=config.COOKIE_SAMESITE,
+        max_age=max_age,
+        path="/",
+    )
+
     return {
         "status": "success",
         "message": "Authentication successful",
         "token": token,
+        "csrf_token": csrf_token,
         "user": user
     }
 
 
+class UpdateProfileRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+
+
 @router.get("/me")
-async def get_my_profile(current_user: dict = Depends(get_current_user)):
+async def get_my_profile(
+    request: Request,
+    response: Response,
+    current_user: dict = Depends(get_current_user),
+):
     """Retrieve currently authenticated user profile."""
+    if not request.cookies.get(config.CSRF_COOKIE_NAME):
+        csrf_token = secrets.token_urlsafe(32)
+        response.set_cookie(
+            key=config.CSRF_COOKIE_NAME,
+            value=csrf_token,
+            httponly=False,
+            secure=config.COOKIE_SECURE,
+            samesite=config.COOKIE_SAMESITE,
+            max_age=config.JWT_EXPIRE_MINUTES * 60,
+            path="/",
+        )
     return {
         "status": "success",
         "user": current_user
     }
 
 
+@router.patch("/me")
+async def update_my_profile(
+    payload: UpdateProfileRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Allow an authenticated user to update only their own display name."""
+    updated = await update_user_profile(current_user["_id"], payload.name.strip())
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {
+        "status": "success",
+        "user": updated
+    }
+
+
 @router.post("/logout")
-async def logout():
-    """Client-side token revocation confirmation."""
+async def logout(response: Response):
+    """Clear HttpOnly session and CSRF cookies."""
+    response.delete_cookie(key=config.SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(key=config.CSRF_COOKIE_NAME, path="/")
     return {
         "status": "success",
         "message": "Logged out successfully"
